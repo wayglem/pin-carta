@@ -12,10 +12,10 @@ See README.md for full setup instructions, API reference, and architecture overv
 ## Commands
 
 ```bash
-npm run dev           # dev server (http://localhost:3000)
-npm run build         # production build
-npm run lint          # eslint
-npm run import:sqlite # import data.csv → src/database/places.sqlite
+pnpm dev           # dev server (http://localhost:3000)
+pnpm build         # production build
+pnpm lint          # eslint
+pnpm import:sqlite # import data.csv → src/database/places.sqlite
 ```
 
 ## Key files

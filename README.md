@@ -21,7 +21,7 @@ Steps:
 1. Install dependencies
 
 ```bash
-npm install
+pnpm install
 ```
 
 2. Prepare environment
@@ -57,7 +57,7 @@ You have two options:
 
 ```bash
 # Imports data.csv -> ./src/database/places.sqlite by default
-npm run import:sqlite
+pnpm import:sqlite
 
 # Options (all optional):
 #   --csv <path>        default: data.csv
@@ -67,7 +67,7 @@ npm run import:sqlite
 #   --no-truncate       do not clear existing rows before import
 
 # Example: custom CSV and output path
-npm run import:sqlite -- --csv ./data.csv --db ./src/database/places.sqlite
+pnpm import:sqlite --csv ./data.csv --db ./src/database/places.sqlite
 ```
 
 Notes about the import script:
@@ -81,7 +81,7 @@ Notes about the import script:
 Download the CSV from [OpenData](https://public.opendatasoft.com/explore/assets/laposte_hexasmal/) and place it in `fixtures/laposte_hexasmal.csv`.
 
 ```bash
-npm run transform:insee-to-postal
+pnpm transform:insee-to-postal
 ```
 
 This script will update the `places` table in the SQLite database with the postal code for each place.
@@ -106,7 +106,7 @@ I had to manually add the following rows to the CSV:
 5. Run the app in dev
 
 ```bash
-npm run dev
+pnpm dev
 ```
 
 Open http://localhost:3000 and sign in with Google. You can then search places and create/update/delete your personal pins.
@@ -114,8 +114,8 @@ Open http://localhost:3000 and sign in with Google. You can then search places a
 Build and run for production:
 
 ```bash
-npm run build
-npm start
+pnpm build
+pnpm start
 ```
 
 ---
@@ -258,11 +258,11 @@ Follow the existing patterns and keep logic split across components, server rout
 
 ## Scripts
 
-- Dev server: `npm run dev`
-- Lint: `npm run lint`
-- Build: `npm run build`
-- Start (production): `npm start`
-- Import CSV → SQLite: `npm run import:sqlite` (see options above)
+- Dev server: `pnpm dev`
+- Lint: `pnpm lint`
+- Build: `pnpm build`
+- Start (production): `pnpm start`
+- Import CSV → SQLite: `pnpm import:sqlite` (see options above)
 
 ---
 
