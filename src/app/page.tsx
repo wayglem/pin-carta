@@ -39,6 +39,8 @@ export default function Home() {
 
     // Location (current geolocation) with persistence
     const [currentLoc, setCurrentLoc] = useState<{ lat: number; lng: number }>(PARIS_CENTER);
+    // Actual geolocated position (null until the browser provides one) — shown with the user pin
+    const [userLoc, setUserLoc] = useState<{ lat: number; lng: number } | null>(null);
 
     // Search UI state
     const [q, setQ] = useState('');
@@ -82,6 +84,7 @@ export default function Home() {
                 (pos) => {
                     const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
                     setCurrentLoc(loc);
+                    setUserLoc(loc);
                     try {
                         localStorage.setItem(LOC_KEY, JSON.stringify(loc));
                     } catch {}
@@ -405,6 +408,8 @@ export default function Home() {
                                 setSortCenter({ lat, lng });
                             }}
                             center={currentLoc}
+                            userLocation={userLoc}
+                            selectedPinId={selected?.id ?? null}
                             focusAt={focusAt}
                             focusZoom={17}
                             onFocusMarkerClick={(lat, lng) => handleCreateAt(lat, lng)}

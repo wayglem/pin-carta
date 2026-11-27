@@ -20,7 +20,18 @@ export interface MapViewProps {
     mobilePanelPeekHeight?: number;
     /** Right sidebar width on desktop — used to offset flyTo so the pin lands in visible area */
     desktopSidebarWidth?: number;
+    /** User's current geolocated position, shown with the user pin */
+    userLocation?: { lat: number; lng: number } | null;
+    /** Id of the selected saved pin, drawn with the blue fox */
+    selectedPinId?: string | null;
 }
+
+// User pin: public/markers/user-human.png is 113x144 (3x), tip at 61% of the width
+const USER_ICON_SIZE: [number, number] = [38, 48];
+const USER_ICON_ANCHOR: [number, number] = [23, 48];
+// Saved-address pins: public/markers/fox{,-green,-blue}.png are 103x144 (4x), tip centered at the bottom
+const PIN_ICON_SIZE: [number, number] = [26, 36];
+const SELECTED_PIN_SCALE = 1.25;
 
 export default function MapView({
     pins,
@@ -34,11 +45,15 @@ export default function MapView({
     onFocusMarkerClick,
     mobilePanelPeekHeight = 0,
     desktopSidebarWidth = 0,
+    userLocation = null,
+    selectedPinId = null,
 }: MapViewProps) {
     const mapRef = useRef<LeafletMap | null>(null);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const markersLayerRef = useRef<LayerGroup | null>(null);
     const focusMarkerRef = useRef<Marker | null>(null);
+    const userMarkerRef = useRef<Marker | null>(null);
+    const pinsRef = useRef<RestaurantPin[]>(pins);
     const onCenterChangeRef = useRef<((lat: number, lng: number) => void) | null>(null);
     const suppressNextCenterRef = useRef<boolean>(false);
     const mobilePanelPeekHeightRef = useRef(mobilePanelPeekHeight);
@@ -59,6 +74,30 @@ export default function MapView({
         const projected = map.project([lat, lng], targetZoom);
         const adjusted = map.unproject([projected.x + offsetX, projected.y + offsetY], targetZoom);
         return [adjusted.lat, adjusted.lng];
+    }
+
+    /** Creates or moves the marker showing the user's position. */
+    async function placeUserMarker(lat: number, lng: number) {
+        const map = mapRef.current;
+        if (!map) return;
+        if (userMarkerRef.current) {
+            userMarkerRef.current.setLatLng([lat, lng]);
+            return;
+        }
+        const L = await import('leaflet');
+        if (mapRef.current !== map || userMarkerRef.current) return;
+        const icon = L.icon({
+            iconUrl: '/markers/user-human.png',
+            iconSize: USER_ICON_SIZE,
+            iconAnchor: USER_ICON_ANCHOR,
+            tooltipAnchor: [0, -USER_ICON_SIZE[1]],
+        });
+        userMarkerRef.current = L.marker([lat, lng], {
+            icon,
+            interactive: false,
+            keyboard: false,
+            zIndexOffset: 1000,
+        }).addTo(map);
     }
 
     // Keep latest onCenterChange in a ref so event handler can call it
@@ -146,6 +185,7 @@ export default function MapView({
                             const { latitude, longitude } = pos.coords;
                             suppressNextCenterRef.current = true;
                             map.flyTo([latitude, longitude], 18, { duration: 0.5 });
+                            placeUserMarker(latitude, longitude).catch((e) => console.error('placeUserMarker failed', e));
                             btn.disabled = false;
                         },
                         (err) => {
@@ -181,17 +221,19 @@ export default function MapView({
                 if (moveEndHandlerRef.current) map.off('moveend', moveEndHandlerRef.current);
                 resizeCleanupRef.current?.();
                 map.remove();
+                userMarkerRef.current = null;
                 mapRef.current = null;
             }
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Redraw markers when pins change
+    // Redraw markers when pins or the selection change
     useEffect(() => {
+        pinsRef.current = pins;
         redrawMarkers().catch((e) => console.error('redrawMarkers failed', e));
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [pins]);
+    }, [pins, selectedPinId]);
 
     // React to center/zoom prop changes after map is initialized.
     // Skip if focusAt is active — focusAt takes priority over the background center.
@@ -204,6 +246,13 @@ export default function MapView({
         map.flyTo([adjLat, adjLng], zoom, { duration: 0.5 });
          
     }, [center?.lat, center?.lng, zoom, mapReady, focusAt]);
+
+    // Show the user pin at the geolocated position
+    useEffect(() => {
+        if (!mapReady || !userLocation) return;
+        placeUserMarker(userLocation.lat, userLocation.lng).catch((e) => console.error('placeUserMarker failed', e));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [userLocation?.lat, userLocation?.lng, mapReady]);
 
     // React to focusAt changes: center and add temporary marker.
     // Also re-runs when mapReady flips to true, so a focusAt set before the map
@@ -221,6 +270,11 @@ export default function MapView({
                 suppressNextCenterRef.current = true;
                 const [adjLat, adjLng] = offsetCenter(map, focusAt.lat, focusAt.lng, focusZoom);
                 map.flyTo([adjLat, adjLng], focusZoom, { duration: 0.5 });
+                // A saved pin already sits here (shown as the blue fox): no extra marker
+                const onSavedPin = pinsRef.current.some(
+                    (p) => p.position.lat === focusAt.lat && p.position.lng === focusAt.lng,
+                );
+                if (onSavedPin) return;
                 // Add a highlighted marker (default icon)
                 const marker = L.marker([focusAt.lat, focusAt.lng]);
                 marker.addTo(map);
@@ -233,8 +287,10 @@ export default function MapView({
          
     }, [focusAt, focusZoom, onFocusMarkerClick, mapReady]);
 
-    function statusColor(status: RestaurantPin['status']) {
-        return status === 'deja-essaye' ? '#16a34a' : '#f59e0b'; // green or amber
+    /** Blue when selected, green once tried, orange otherwise. */
+    function foxIconUrl(pin: RestaurantPin) {
+        if (pin.id === selectedPinId) return '/markers/fox-blue.png';
+        return pin.status === 'deja-essaye' ? '/markers/fox-green.png' : '/markers/fox.png';
     }
 
     async function redrawMarkers() {
@@ -244,26 +300,19 @@ export default function MapView({
         layer.clearLayers();
 
         pins.forEach((pin) => {
-            const div = document.createElement('div');
-            const color = statusColor(pin.status);
-            const SIZE = 18; // improve tap target
-            div.style.width = `${SIZE}px`;
-            div.style.height = `${SIZE}px`;
-            div.style.background = color;
-            div.style.borderRadius = '50%';
-            div.style.border = '2px solid white';
-            div.style.boxShadow = '0 0 0 1px #0003';
-            div.style.pointerEvents = 'auto'; // ensure clicks/taps are captured
-
-            const icon = L.divIcon({
-                className: 'leaflet-div-icon', // keep Leaflet defaults (cursor/positioning)
-                html: div,
-                iconSize: [SIZE, SIZE] as [number, number],
-                iconAnchor: [SIZE / 2, SIZE / 2] as [number, number],
+            const isSelected = pin.id === selectedPinId;
+            const scale = isSelected ? SELECTED_PIN_SCALE : 1;
+            const [w, h] = PIN_ICON_SIZE.map((v) => Math.round(v * scale)) as [number, number];
+            const icon = L.icon({
+                iconUrl: foxIconUrl(pin),
+                iconSize: [w, h],
+                iconAnchor: [Math.round(w / 2), h],
+                tooltipAnchor: [0, -h],
             });
             const marker = L.marker([pin.position.lat, pin.position.lng], {
                 icon,
                 riseOnHover: true,
+                zIndexOffset: isSelected ? 500 : 0,
             });
             marker.addTo(layer);
             marker.bindTooltip(pin.name, { permanent: false, direction: 'top' });
