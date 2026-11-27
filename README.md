@@ -1,9 +1,9 @@
 # Pin Carta
 
-Pin Carta is a Next.js 16 + React 19 app to explore places (restaurants, cafés, bars, …), search by name/brand/operator, and save personal pins with notes and tags. Data is stored in two local SQLite databases:
+Pin Carta is a Next.js 16 + React 19 app to explore places (restaurants, cafés, bars, …), search by name/brand/operator, and save personal pins with notes and tags. Data lives in PostgreSQL (local Docker container in dev, Supabase-compatible):
 
-- places: read-only database imported from a CSV, queried by the app for search and metadata
-- user: per-user pins and accounts, created locally on first run
+- `places`: read-only reference data imported from a CSV, queried for search and pin metadata
+- `users` / `user_pins`: accounts and per-user pins
 
 This README is for both human developers and AI agents. It explains how to run the project and how to implement new features following the existing patterns.
 
@@ -13,7 +13,8 @@ This README is for both human developers and AI agents. It explains how to run t
 
 Prerequisites:
 
-- Node.js 20+ (LTS recommended)
+- Node.js 20+ (LTS recommended) and pnpm
+- Docker (for the local Postgres container)
 - A Google OAuth client (for sign-in)
 
 Steps:
@@ -26,18 +27,13 @@ pnpm install
 
 2. Prepare environment
 
-Create a `.env.local` in the project root (see full list of vars below):
+Copy `.env.example` to `.env.local` and fill in the Google/NextAuth values (see full list of vars below):
 
 ```ini
-# Required at least for search API to work
-# Path to the read-only places database. Example targets:
-#  - ./src/database/places.sqlite (recommended project-local path)
-#  - /absolute/path/to/places.sqlite
-DB_PATH=./src/database/places.sqlite
-
-# Optional: path to user data DB (created on first run if missing)
-# Defaults to ./src/database/user.sqlite if not set
-# USER_DB_PATH=./src/database/user.sqlite
+# App connection (least-privilege role pincarta_app: SELECT on places, CRUD on users/user_pins)
+DATABASE_URL=postgres://pincarta_app:pincarta_app@127.0.0.1:5432/pincarta
+# Owner connection, used only by migrations and import scripts
+MIGRATION_DATABASE_URL=postgres://pincarta:pincarta@127.0.0.1:5432/pincarta
 
 # NextAuth (Google) — needed to sign in from the UI
 NEXTAUTH_SECRET=replace-with-a-random-long-string
@@ -46,45 +42,48 @@ GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
 # NEXTAUTH_URL=http://localhost:3000
 ```
 
-3. Create the places database
+3. Start Postgres and create the schema
+
+```bash
+pnpm db:up       # docker compose up -d --wait (Postgres 17, bound to 127.0.0.1:5432, data in the pgdata volume)
+pnpm db:migrate  # applies db/migrations/*.sql in order, tracked in schema_migrations
+```
+
+The container creates the `pincarta_app` role on first start (`db/init/00_roles.sql`).
+
+4. Load the places data
 
 The CSV data source is [BANCO](https://www.data.gouv.fr/datasets/base-nationale-des-commerces-ouverte/) and is not included in the repo.
 
 You have two options:
 
-- If you already have a SQLite file: point `DB_PATH` at it
-- Or import the provided CSV into a new DB:
+- If you have the legacy SQLite files (`src/database/places.sqlite`, `src/database/user.sqlite`), copy them over once (places with postal codes, users, and pins; JSON tags become `text[]`):
 
 ```bash
-# Imports data.csv -> ./src/database/places.sqlite by default
-pnpm import:sqlite
-
-# Options (all optional):
-#   --csv <path>        default: data.csv
-#   --db <path>         default: ./src/database/places.sqlite
-#   --table <name>      default: places
-#   --delimiter <char>  default: ;
-#   --no-truncate       do not clear existing rows before import
-
-# Example: custom CSV and output path
-pnpm import:sqlite --csv ./data.csv --db ./src/database/places.sqlite
+pnpm db:import-sqlite
 ```
 
-Notes about the import script:
+- Or import the CSV into `places` (see the header of `scripts/import_csv_to_pg.js` for options):
+
+```bash
+pnpm db:import
+```
+
+Notes about the CSV import:
 
 - Only rows with `type` in {bar, cafe, fast_food, food_court, ice_cream, pub, restaurant} are imported
-- Columns are inferred from the CSV header; special types are applied to `X`, `Y` (REAL NOT NULL) and `osm_id`, `type` (TEXT NOT NULL); others are TEXT
-- Rows missing any NOT NULL column are skipped
+- CSV columns `X` / `Y` are stored as `lng` / `lat`
+- Rows missing `osm_id`, `type`, or coordinates are skipped
 
-4. Transform INSEE to postal code
+5. Transform INSEE to postal code (only after a CSV import)
 
 Download the CSV from [OpenData](https://public.opendatasoft.com/explore/assets/laposte_hexasmal/) and place it in `fixtures/laposte_hexasmal.csv`.
 
 ```bash
-pnpm transform:insee-to-postal
+pnpm db:postal
 ```
 
-This script will update the `places` table in the SQLite database with the postal code for each place.
+This script updates `places.postal_code` in Postgres for each place.
 
 ⚠️ Unfortunately, the original file does not mention different INSEE codes for the big cities (Paris, Lyon, Marseille) "arrondissements". Hence they are all set to the city postal code (75000, 69000, 13000).
 
@@ -103,7 +102,7 @@ I had to manually add the following rows to the CSV:
 85165;L OIE;85140;L OIE;;46.782884747, -1.210128642
 ```
 
-5. Run the app in dev
+6. Run the app in dev
 
 ```bash
 pnpm dev
@@ -122,11 +121,22 @@ pnpm start
 
 ## Environment variables
 
-- DB_PATH: absolute or relative path to the read-only places SQLite file. If missing, the server routes will throw a clear error asking you to set it
-- USER_DB_PATH: path to the user SQLite file. If unset, `./src/database/user.sqlite` is created automatically on first use
+- DATABASE_URL: Postgres connection string used by the app (required at runtime; not needed for `pnpm build`)
+- MIGRATION_DATABASE_URL: owner connection used by `db:migrate` and the import scripts; required by them (no fallback to `DATABASE_URL`, whose role cannot write `places` or run DDL)
+- DATABASE_PREPARE: set to `false` when connecting through a transaction pooler (e.g. Supabase on port 6543), which does not support prepared statements
+- DATABASE_POOL_MAX: optional pool size (default 10)
+
+TLS: the app and the scripts connect without TLS when the URL host is `127.0.0.1`, `localhost`, or `db`, and with `ssl: 'require'` for any other host. An explicit `sslmode=` in the URL (e.g. `?sslmode=verify-full`) takes precedence.
+
 - NEXTAUTH_SECRET: any random long string used by NextAuth JWT. Required in production; set locally as well
 - GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET: from your Google OAuth app
 - NEXTAUTH_URL: usually `http://localhost:3000` in dev; set in production to your public URL
+
+Switching to Supabase:
+
+- Run the migrations against it: `MIGRATION_DATABASE_URL=<supabase direct connection URL> pnpm db:migrate` (and an import script to load `places`)
+- Point `DATABASE_URL` at it; with the transaction pooler (port 6543) also set `DATABASE_PREPARE=false`
+- `db/init/00_roles.sql` only runs in the Docker container; on Supabase create an equivalent least-privilege role or use a provided one
 
 Google OAuth configuration:
 
@@ -140,33 +150,46 @@ Google OAuth configuration:
 - src/app: Next.js App Router
     - page.tsx: main UI (map + search + pins)
     - api/\*: server routes
-        - api/search: read-only querying of the places DB
+        - api/search: read-only search of `places`
         - api/user-pins: CRUD for authenticated user pins
+- src/server/db: postgres.js client (`getSql()`, lazy singleton) and domain errors
+- src/server/repositories: the only place SQL lives (`places`, `users`, `userPins`)
+- src/server/validation: zod schemas for request bodies
 - src/components: React components (e.g., MapView, Panel, SearchBar)
 - src/lib: client helpers (e.g., userPins fetch wrappers)
 - src/types.ts: shared TypeScript types for pins and search results
-- scripts/import_csv_to_sqlite.js: CSV → SQLite importer used to build the places DB
+- db/migrations: plain SQL migrations; db/init: container bootstrap (roles)
+- scripts: migration runner and data import scripts
+- docker-compose.yml: local Postgres 17
 
 Notable dependencies:
 
 - next 16 (App Router)
 - next-auth 5 (Google provider)
-- better-sqlite3 (fast, synchronous SQLite access on server)
+- postgres (postgres.js: tagged-template queries, every value a bound parameter)
+- zod (request validation)
 - leaflet (map rendering on the client)
 
 ---
 
 ## How things work
 
-- Places database (read-only):
-    - Default location: `./src/database/places.sqlite` (can be overridden by `DB_PATH`)
-    - `GET /api/search` opens this DB in read-only mode and runs a LIKE search on `name`, `brand`, and `operator`. Returned fields include `osm_id`, `type`, `name`, `brand`, `operator`, `address`, `postal_code`, `com_nom`, `opening_hours`, and coordinates as `lat`/`lng` (from `Y`/`X`)
+- Request flow: route → `auth()` → zod validation → repository → domain errors mapped to HTTP (e.g. `DuplicateError` → 409). Routes contain no SQL.
 
-- User database (read-write):
-    - Default location: `./src/database/user.sqlite` (or `USER_DB_PATH`)
-    - On first use the schema is created automatically with two tables: `users` and `user_pins`
-    - `user_pins` uniqueness is scoped per user (`UNIQUE(user_email, osm_id)`) so the same place can be saved by multiple users independently
-    - Legacy migrations are handled on startup if the `user_pins` table is missing the `user_email` column
+- Places (read-only):
+    - `GET /api/search` runs a case-insensitive `ILIKE` on `name`, `brand`, and `operator` (trigram-indexed). LIKE wildcards in the query are escaped, so searching `100%` matches literally. Returned fields: `osm_id`, `type`, `name`, `brand`, `operator`, `address`, `postal_code`, `com_nom`, `opening_hours`, `lat`, `lng`
+    - The app role has `SELECT` only on `places`, `SELECT`/`INSERT`/`UPDATE` on `users` (no `DELETE`), and full CRUD on `user_pins`
+
+- Users and pins:
+    - `users` is upserted on Google sign-in; `user_pins.user_email` references it
+    - `user_pins` uniqueness is per user (`UNIQUE (user_email, osm_id)`), so several users can save the same place
+    - Custom (map-click) pins use `osm_id = 'custom_<id>'` and store their own name/coordinates/address in `custom_*` columns
+    - Pins are hydrated with one `LEFT JOIN places` query; `tags` is a `text[]` column
+
+- SQL-injection protection:
+    - Only postgres.js tagged templates; ESLint bans `sql.unsafe(...)` in `src/**`
+    - ESLint forbids importing `postgres` / `@/server/db/*` outside `src/server/repositories` and `src/server/db`
+    - Inputs are validated with zod; the app connects with a least-privilege role that cannot run DDL
 
 - Auth (NextAuth):
     - Google provider is configured in `src/auth.ts`
@@ -186,11 +209,11 @@ All routes are under the Next.js App Router.
 - GET /api/search?q=<text>&limit=<n>
     - Query params: `q` (required), `limit` (optional, 1–100, default 20)
     - Response: `{ results: Array<{ osm_id, type, name, brand, operator, address, postal_code, com_nom, opening_hours, lat, lng }> }`
-    - Errors: 500 if DB is missing or query fails
+    - Errors: 500 if the database is unreachable or the query fails
 
 - GET /api/user-pins
     - Auth required
-    - Response: `{ pins: RestaurantPin[] }` with coordinates and address hydrated from the places DB
+    - Response: `{ pins: RestaurantPin[] }` with coordinates and address hydrated from `places`
 
 - POST /api/user-pins
     - Auth required
@@ -218,15 +241,13 @@ Follow the existing patterns and keep logic split across components, server rout
 - Server routes (API)
     - Put new endpoints under `src/app/api/<route>/route.ts`
     - Export `export const runtime = "nodejs"` and the HTTP handlers (`GET`, `POST`, etc.)
-    - Use `better-sqlite3` for SQLite access. For read-only datasets prefer `new Database(path, { readonly: true })`
-    - Resolve DB paths like existing code:
-        - Places: environment `DB_PATH` or `./src/database/places.sqlite`
-        - User: environment `USER_DB_PATH` or `./src/database/user.sqlite` (ensure the directory exists)
+    - Do not write SQL in routes: validate the input with zod, then call a function from `src/server/repositories`
 
 - Data access and types
-    - Keep SQL short and parameterized. Use prepared statements for repeated queries
-    - Serialize arrays/objects to JSON strings in SQLite (see `tags` field)
-    - Any API that returns pin-like data should return types compatible with `RestaurantPin`
+    - Add queries as functions in `src/server/repositories/*`, using `getSql()` tagged templates (``sql`... ${value}` ``); never `sql.unsafe`
+    - Repositories return domain types; any API that returns pin-like data should return types compatible with `RestaurantPin`
+    - Arrays map to native Postgres arrays (`tags text[]`): pass a `string[]` and cast in SQL (`${tags}::text[]`)
+    - Schema changes go in a new `db/migrations/NNN_*.sql` file, then `pnpm db:migrate`
 
 - Auth
     - For routes that modify user data, call `const session = await auth()` and require `session.user.email`
@@ -240,8 +261,17 @@ Follow the existing patterns and keep logic split across components, server rout
 
 ## Troubleshooting
 
-- Error: "SQLite database not found. Set DB_PATH..."
-    - Create a places DB with the import script or point `DB_PATH` to an existing file
+- Error: "DATABASE_URL is not set"
+    - Copy `.env.example` to `.env.local` (or export `DATABASE_URL`)
+
+- `ECONNREFUSED 127.0.0.1:5432` / search returns 500
+    - Start the database with `pnpm db:up`; check `docker compose ps` shows it healthy
+
+- `relation "places" does not exist`
+    - Run `pnpm db:migrate`, then load data with `pnpm db:import` or `pnpm db:import-sqlite`
+
+- `prepared statement "..." does not exist` (Supabase pooler)
+    - Set `DATABASE_PREPARE=false`
 
 - 401 Unauthorized on user-pins routes
     - Ensure Google sign-in is configured and you are logged in
@@ -262,7 +292,12 @@ Follow the existing patterns and keep logic split across components, server rout
 - Lint: `pnpm lint`
 - Build: `pnpm build`
 - Start (production): `pnpm start`
-- Import CSV → SQLite: `pnpm import:sqlite` (see options above)
+- Typecheck: `pnpm typecheck`
+- Start / stop Postgres: `pnpm db:up` / `pnpm db:down`
+- Apply migrations: `pnpm db:migrate`
+- Import CSV → places: `pnpm db:import`
+- Copy legacy SQLite files → Postgres: `pnpm db:import-sqlite`
+- INSEE → postal code: `pnpm db:postal`
 
 ---
 

@@ -1,16 +1,6 @@
 import NextAuth from 'next-auth';
 import Google from 'next-auth/providers/google';
-import { getUserDb } from '@/lib/userDb';
-
-function upsertUser(email: string, name?: string | null, image?: string | null) {
-    const db = getUserDb();
-    const now = new Date().toISOString();
-    db.prepare(
-        `INSERT INTO users (email, name, image, created_at)
-     VALUES (@email, @name, @image, @now)
-     ON CONFLICT(email) DO UPDATE SET name=excluded.name, image=excluded.image`,
-    ).run({ email, name: name ?? null, image: image ?? null, now });
-}
+import { upsertUser } from '@/server/repositories/users';
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
     providers: [
@@ -24,7 +14,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         async signIn({ user }) {
             if (user?.email) {
                 try {
-                    upsertUser(user.email, user.name, user.image || null);
+                    await upsertUser({ email: user.email, name: user.name ?? null, image: user.image ?? null });
                 } catch (e) {
                     console.error('Failed to upsert user during signIn', e);
                 }

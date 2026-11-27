@@ -1,0 +1,20 @@
+services:
+    db:
+        image: postgres:17-alpine
+        ports:
+            - '127.0.0.1:5432:5432'
+        environment:
+            POSTGRES_USER: ${POSTGRES_USER:-pincarta}
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pincarta}
+            POSTGRES_DB: ${POSTGRES_DB:-pincarta}
+        volumes:
+            - pgdata:/var/lib/postgresql/data
+            - ./db/init:/docker-entrypoint-initdb.d:ro
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+            interval: 5s
+            timeout: 3s
+            retries: 10
+
+volumes:
+    pgdata:
