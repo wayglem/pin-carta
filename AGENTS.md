@@ -12,6 +12,8 @@ See README.md for full setup instructions, API reference, and architecture overv
 
 ## Commands
 
+Always run `nvm use` before any `pnpm` command (in the same shell invocation, e.g. `nvm use && pnpm typecheck`). It picks Node 26 from `.nvmrc`; on older Node versions corepack cannot launch pnpm 12 (`Cannot find module …/pnpm.cjs`), which also breaks the pre-commit hook.
+
 ```bash
 pnpm dev              # dev server (http://localhost:3000)
 pnpm build            # production build
