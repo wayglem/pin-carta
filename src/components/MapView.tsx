@@ -73,6 +73,8 @@ export default function MapView({
     const userMarkerRef = useRef<Marker | null>(null);
     const pinsRef = useRef<RestaurantPin[]>(pins);
     const onCenterChangeRef = useRef<((lat: number, lng: number) => void) | null>(null);
+    const onMapClickRef = useRef(onMapClick);
+    const focusAtRef = useRef(focusAt);
     const suppressNextCenterRef = useRef<boolean>(false);
     const mobilePanelPeekHeightRef = useRef(mobilePanelPeekHeight);
     const desktopSidebarWidthRef = useRef(desktopSidebarWidth);
@@ -122,6 +124,8 @@ export default function MapView({
     useEffect(() => {
         onCenterChangeRef.current = onCenterChange ?? null;
     }, [onCenterChange]);
+    useEffect(() => { onMapClickRef.current = onMapClick; }, [onMapClick]);
+    useEffect(() => { focusAtRef.current = focusAt; }, [focusAt]);
 
     // Init map once
     useEffect(() => {
@@ -151,12 +155,11 @@ export default function MapView({
             setWorkerUrl(new URL('maplibre-gl/dist/maplibre-gl-worker.mjs', import.meta.url).href);
             maplibreGL({ style }).addTo(map);
 
-            if (onMapClick) {
-                map.on('click', (e: LeafletMouseEvent) => {
-                    const { lat, lng } = e.latlng;
-                    onMapClick(lat, lng);
-                });
-            }
+            // Markers don't bubble their clicks, so this only fires outside a pin
+            map.on('click', (e: LeafletMouseEvent) => {
+                const { lat, lng } = e.latlng;
+                onMapClickRef.current?.(lat, lng);
+            });
 
             // Emit center changes
             const handleMoveEnd = () => {
@@ -261,15 +264,15 @@ export default function MapView({
 
     // React to center/zoom prop changes after map is initialized.
     // Skip if focusAt is active — focusAt takes priority over the background center.
+    // focusAt is read from a ref: clearing the focus must leave the map where it is.
     useEffect(() => {
         if (!mapReady || !mapRef.current) return;
-        if (focusAt) return;
+        if (focusAtRef.current) return;
         const map = mapRef.current;
         suppressNextCenterRef.current = true;
         const [adjLat, adjLng] = offsetCenter(map, center.lat, center.lng, zoom);
         map.flyTo([adjLat, adjLng], zoom, { duration: 0.5 });
-         
-    }, [center?.lat, center?.lng, zoom, mapReady, focusAt]);
+    }, [center?.lat, center?.lng, zoom, mapReady]);
 
     // Show the user pin at the geolocated position
     useEffect(() => {

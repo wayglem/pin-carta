@@ -15,6 +15,9 @@ import { ApiError } from '@/lib/apiError';
 import { PANEL_PEEK_HEIGHT_PX, DESKTOP_SIDEBAR_WIDTH_PX } from '@/lib/layout';
 
 const PARIS_CENTER = { lat: 48.8566, lng: 2.3522 } as const;
+const DEFAULT_ZOOM = 12;
+/** Neighbourhood level once we know where the user is */
+const USER_LOCATION_ZOOM = 15;
 
 function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
     const R = 6371;
@@ -79,9 +82,20 @@ export default function Home() {
             }
         } catch {}
 
-        if (navigator.geolocation) {
+        if (!navigator.geolocation) {
+            // No geolocation API: persist Paris
+            try {
+                localStorage.setItem(LOC_KEY, JSON.stringify(PARIS_CENTER));
+            } catch {}
+            setCurrentLoc({ ...PARIS_CENTER });
+            return;
+        }
+
+        let cancelled = false;
+        function locate() {
             navigator.geolocation.getCurrentPosition(
                 (pos) => {
+                    if (cancelled) return;
                     const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
                     setCurrentLoc(loc);
                     setUserLoc(loc);
@@ -96,15 +110,30 @@ export default function Home() {
                         try { localStorage.setItem(LOC_KEY, JSON.stringify(PARIS_CENTER)); } catch {}
                     }
                 },
-                { enableHighAccuracy: true, maximumAge: 60000, timeout: 5000 },
+                // Mobile GPS fixes can take a while: a short timeout would leave the map on the cached spot
+                { enableHighAccuracy: true, maximumAge: 60000, timeout: 15000 },
             );
-        } else {
-            // No geolocation API: persist Paris
-            try {
-                localStorage.setItem(LOC_KEY, JSON.stringify(PARIS_CENTER));
-            } catch {}
-            setCurrentLoc({ ...PARIS_CENTER });
         }
+        locate();
+
+        // Recenter once the user grants the permission later (e.g. from the browser's site settings)
+        let permission: PermissionStatus | null = null;
+        const onPermissionChange = () => {
+            if (permission?.state === 'granted') locate();
+        };
+        navigator.permissions
+            ?.query({ name: 'geolocation' })
+            .then((p) => {
+                if (cancelled) return;
+                permission = p;
+                p.addEventListener('change', onPermissionChange);
+            })
+            .catch(() => {/* Permissions API unsupported: the initial request is all we get */});
+
+        return () => {
+            cancelled = true;
+            permission?.removeEventListener('change', onPermissionChange);
+        };
     }, []);
 
     // Keep sortCenter in sync with currentLoc until user pans the map
@@ -207,7 +236,7 @@ export default function Home() {
                 setSelected(updated);
                 setDraft(updated);
             } else if (draft.position && !draft.osm_id) {
-                // Custom pin created by clicking on the map
+                // Custom pin created from the focus marker of a search result
                 const pos = draft.position;
                 const created = await createCustomPin({
                     name: draft.name!,
@@ -401,13 +430,18 @@ export default function Home() {
                         />
                         <MapView
                             pins={filteredPins}
-                            onMapClick={handleCreateAt}
                             onMarkerClick={onMarkerClick}
+                            onMapClick={() => {
+                                // Clicking outside a pin leaves the current focus
+                                cancelDraft();
+                                setFocusAt(null);
+                            }}
                             onCenterChange={(lat, lng) => {
                                 userMovedRef.current = true;
                                 setSortCenter({ lat, lng });
                             }}
                             center={currentLoc}
+                            zoom={userLoc ? USER_LOCATION_ZOOM : DEFAULT_ZOOM}
                             userLocation={userLoc}
                             selectedPinId={selected?.id ?? null}
                             focusAt={focusAt}

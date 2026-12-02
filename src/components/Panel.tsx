@@ -235,7 +235,7 @@ export default function Panel({
                 <div className="flex-1 overflow-y-auto px-5 py-5">
                     {!hasPlace ? (
                         <p className="text-center text-sm text-zinc-500 pt-4">
-                            Recherchez un restaurant ou cliquez sur la carte pour ajouter un pin.
+                            Recherchez un restaurant pour ajouter un pin.
                         </p>
                     ) : (
                         <>
@@ -331,7 +331,7 @@ export default function Panel({
                                 <FilterChips filter={filter} setFilter={setFilter} />
                             </div>
                             <p className="text-center text-sm text-zinc-500">
-                                Recherchez un restaurant ou cliquez sur la carte pour ajouter un pin.
+                                Recherchez un restaurant pour ajouter un pin.
                             </p>
                         </div>
                     ) : (
