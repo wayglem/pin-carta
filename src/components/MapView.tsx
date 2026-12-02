@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { LayerGroup, LeafletMouseEvent, Map as LeafletMap, Marker } from 'leaflet';
+import type { StyleSpecification } from 'maplibre-gl';
 import type { RestaurantPin } from '@/types';
+import 'maplibre-gl/dist/maplibre-gl.css';
 
 // We import Leaflet dynamically inside effects to avoid SSR issues.
 
@@ -32,6 +34,22 @@ const USER_ICON_ANCHOR: [number, number] = [23, 48];
 // Saved-address pins: public/markers/fox{,-green,-blue}.png are 103x144 (4x), tip centered at the bottom
 const PIN_ICON_SIZE: [number, number] = [26, 36];
 const SELECTED_PIN_SCALE = 1.25;
+
+const BASEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+
+/** Fetches the Liberty style without its POI layers, so they don't overlap our pins. */
+async function loadBasemapStyle(): Promise<StyleSpecification | string> {
+    try {
+        const res = await fetch(BASEMAP_STYLE_URL);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const style = (await res.json()) as StyleSpecification;
+        style.layers = style.layers.filter((layer) => !('source-layer' in layer && layer['source-layer'] === 'poi'));
+        return style;
+    } catch (e) {
+        console.warn('Could not strip POI layers from basemap style, using it as is', e);
+        return BASEMAP_STYLE_URL;
+    }
+}
 
 export default function MapView({
     pins,
@@ -122,10 +140,16 @@ export default function MapView({
             const map = L.map(containerRef.current as HTMLDivElement).setView([center.lat, center.lng], zoom);
             mapRef.current = map;
 
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-                maxZoom: 19,
-            }).addTo(map);
+            // Vector basemap: OpenFreeMap "Liberty" style rendered by MapLibre GL inside Leaflet
+            const [{ maplibreGL }, { setWorkerUrl }, style] = await Promise.all([
+                import('@maplibre/maplibre-gl-leaflet'),
+                import('maplibre-gl'),
+                loadBasemapStyle(),
+            ]);
+            if (destroyed) return;
+            // MapLibre resolves its worker next to its own module, which the bundler moves: point it at the emitted file
+            setWorkerUrl(new URL('maplibre-gl/dist/maplibre-gl-worker.mjs', import.meta.url).href);
+            maplibreGL({ style }).addTo(map);
 
             if (onMapClick) {
                 map.on('click', (e: LeafletMouseEvent) => {

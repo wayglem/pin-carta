@@ -17,7 +17,9 @@
         "db:postal": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/transform_insee_to_postal.js"
     },
     "dependencies": {
+        "@maplibre/maplibre-gl-leaflet": "^0.1.4",
         "leaflet": "^1.9.4",
+        "maplibre-gl": "^6.20.0",
         "next": "^16.4.5",
         "next-auth": "^5.0.0-beta.30",
         "postgres": "^4.1.1",
